@@ -83,6 +83,7 @@ def client(monkeypatch):
     monkeypatch.setattr(collectors, "get_top_processes_by_cpu", lambda limit=5: [])
     monkeypatch.setattr(collectors, "get_top_processes_by_memory", lambda limit=5: [])
     monkeypatch.setattr(collectors, "get_ollama_process", lambda: {"models": []})
+    monkeypatch.setattr(collectors, "get_llama_swap_running", lambda: {"running": []})
     monkeypatch.setattr(collectors.GPUtil, "getGPUs", lambda: [])
 
     # /panel-only extras, gathered in the same sampling pass as /stats' own
@@ -129,6 +130,7 @@ def test_stats_exposes_the_full_payload_without_a_gpu(client):
         "top_memory",
         "top_gpu_processes",
         "ollama_processes",
+        "llama_swap_processes",
     }
     assert payload["has_gpu"] is False
     assert payload["gpu"] == []
@@ -136,6 +138,17 @@ def test_stats_exposes_the_full_payload_without_a_gpu(client):
     assert payload["summary"]["gpu"] == []
     assert payload["cpu"] == 12.5
     assert payload["ram"] == {"total": 16 * 1024**3, "used": 8 * 1024**3, "percent": 50.0}
+
+
+def test_stats_passes_llama_swap_processes_through_verbatim(client, monkeypatch):
+    """``llama_swap_processes`` is llama-swap's ``/running`` answer, untouched."""
+    answer = {"running": [{"model": "qwen", "state": "ready", "cmd": "llama-server", "ttl": 60}]}
+    monkeypatch.setattr(collectors, "get_llama_swap_running", lambda: answer)
+    _seed_cache()
+
+    payload = client.get("/stats").get_json()
+
+    assert payload["llama_swap_processes"] == answer
 
 
 def test_stats_key_set_is_unchanged_when_dcgm_is_configured(client, monkeypatch):
@@ -169,6 +182,7 @@ def test_stats_key_set_is_unchanged_when_dcgm_is_configured(client, monkeypatch)
         "top_memory",
         "top_gpu_processes",
         "ollama_processes",
+        "llama_swap_processes",
     }
     # /stats' gpu[] still comes from GPUtil, not DCGM -- unaffected either way.
     assert payload["gpu"] == []
@@ -215,6 +229,7 @@ def test_stats_key_set_is_unchanged_with_ipmi_interval_configured(client, monkey
         "top_memory",
         "top_gpu_processes",
         "ollama_processes",
+        "llama_swap_processes",
     }
 
 
@@ -508,6 +523,16 @@ def test_index_html_escapes_the_instance_label(client, monkeypatch):
 
     assert "<script>alert(1)</script>" not in html
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+
+
+def test_index_serves_the_llama_swap_section(client):
+    """The served page carries the llama-swap table with its three columns."""
+    html = client.get("/").data.decode()
+
+    assert 'id="llama-swap-stats-section"' in html
+    assert 'id="llama-swap-processes"' in html
+    assert "<th>Model</th>" in html
+    assert "<th>TTL</th>" in html
 
 
 def test_stats_returns_503_when_no_snapshot_lands(client, monkeypatch):
