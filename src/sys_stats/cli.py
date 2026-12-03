@@ -104,6 +104,11 @@ OLLAMA_COLUMN_PRIORITIES = {
     "GPU%": 20,
     "Expires": 10,
 }
+LLAMA_SWAP_COLUMN_PRIORITIES = {
+    "Model": 100,
+    "State": 90,
+    "TTL": 10,
+}
 GPU_PROCESSES_COLUMN_PRIORITIES = {
     "Name": 100,
     "GPU": 90,
@@ -149,6 +154,7 @@ SUMMARY_PANEL_TITLE = "Summary"
 # actually on screen.
 PANEL_SUMMARY = "summary"
 PANEL_OLLAMA = "ollama"
+PANEL_LLAMA_SWAP = "llama_swap"
 PANEL_GPU_PROCESSES = "gpu_processes"
 PANEL_TOP_CPU = "top_cpu"
 PANEL_TOP_MEMORY = "top_memory"
@@ -1909,6 +1915,100 @@ def build_ollama_panel(data, gpu_processes=None):
     )
 
 
+def format_llama_swap_ttl(value):
+    """Format a llama-swap unload-after delay for display.
+
+    Parameters
+    ----------
+    value : int or str or None
+        The ``ttl`` of a ``/running`` entry, in seconds. ``0`` means the model
+        is never unloaded.
+
+    Returns
+    -------
+    str
+        ``"-"`` for zero, a missing or unusable value, otherwise the delay as
+        ``H:MM:SS``, the same shape :func:`time_until` uses for Ollama.
+    """
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError):
+        return "-"
+
+    if seconds <= 0:
+        return "-"
+
+    return str(timedelta(seconds=seconds))
+
+
+def build_llama_swap_table(models, available_width):
+    """Build the table listing the models llama-swap currently runs.
+
+    Parameters
+    ----------
+    models : list of dict
+        The ``running`` list of llama-swap's ``/running`` response. Entries
+        that are not dicts are skipped.
+    available_width : int
+        Room the table has, in columns, as measured by Rich. Columns are
+        dropped in the order given by :data:`LLAMA_SWAP_COLUMN_PRIORITIES`
+        until the rest fits.
+
+    Returns
+    -------
+    rich.table.Table
+        The llama-swap table.
+    """
+    names, states, ttls = [], [], []
+
+    for model in models:
+        # A malformed entry must not take the whole dashboard down.
+        if not isinstance(model, dict):
+            continue
+        # ``name`` is an optional display name and is often an empty string,
+        # hence ``or`` rather than a ``get`` default: the config ID takes over.
+        names.append(truncate_name(str(model.get('name') or model.get('model') or 'N/A')))
+        states.append(str(model.get('state') or 'N/A'))
+        ttls.append(format_llama_swap_ttl(model.get('ttl')))
+
+    columns = [
+        AdaptiveColumn(
+            "Model", names, style="green", minimum=MODEL_COLUMN_MIN_WIDTH, grow=True
+        ),
+        AdaptiveColumn("State", states, style="cyan"),
+        AdaptiveColumn("TTL", ttls, style="yellow", justify="right"),
+    ]
+
+    return build_adaptive_table(columns, available_width, LLAMA_SWAP_COLUMN_PRIORITIES)
+
+
+def build_llama_swap_panel(data):
+    """Build the panel listing the models llama-swap currently runs.
+
+    Parameters
+    ----------
+    data : dict
+        The ``/stats`` payload. ``llama_swap_processes`` may be absent (older
+        server) or malformed; either way the panel shows its empty line.
+
+    Returns
+    -------
+    ScrollablePanel
+        The llama-swap panel, showing an explanatory line when nothing runs.
+    """
+    section = data.get("llama_swap_processes")
+    running = section.get("running") if isinstance(section, dict) else None
+    models = [entry for entry in running if isinstance(entry, dict)] if isinstance(running, list) else []
+
+    return ScrollablePanel(
+        PANEL_LLAMA_SWAP,
+        "llama-swap Statistics",
+        models,
+        build_llama_swap_table,
+        "No llama-swap models.",
+    )
+
+
 def register_panels(entries):
     """Publish the panels on screen, number them, and keep the focus valid.
 
@@ -1994,6 +2094,7 @@ def build_layout_content(layout, data, interval, mode=LAYOUT_MODE_NARROW):
 
     gpu_processes = data.get("top_gpu_processes") or []
     ollama_panel = build_ollama_panel(data, gpu_processes=gpu_processes)
+    llama_swap_panel = build_llama_swap_panel(data)
     gpu_processes_panel = build_gpu_processes_panel(data, multi_gpu=multi_gpu)
     # Built as a pair even in wide mode, where the two rankings are stacked
     # rather than laid side by side: the panels themselves are the same
@@ -2017,21 +2118,25 @@ def build_layout_content(layout, data, interval, mode=LAYOUT_MODE_NARROW):
             layout["wide_gpu_detail"].update(StackedPanels(gpu_detail_panel))
         order.extend([
             (PANEL_OLLAMA, ollama_panel),
+            (PANEL_LLAMA_SWAP, llama_swap_panel),
             (PANEL_GPU_PROCESSES, gpu_processes_panel),
             *[(panel.key, panel) for panel in rankings.panels],
         ])
-        layout["wide_vram"].update(StackedPanels(ollama_panel, gpu_processes_panel))
+        layout["wide_vram"].update(
+            StackedPanels(ollama_panel, llama_swap_panel, gpu_processes_panel)
+        )
         layout["wide_processes"].update(StackedPanels(*rankings.panels))
     else:
         # The left column carries the same three panels in both GPU
         # configurations; only the right one gains the per-card detail.
         order.extend([
             (PANEL_OLLAMA, ollama_panel),
+            (PANEL_LLAMA_SWAP, llama_swap_panel),
             (PANEL_GPU_PROCESSES, gpu_processes_panel),
             *[(panel.key, panel) for panel in rankings.panels],
         ])
         layout["narrow_left"].update(
-            StackedPanels(summary_panel, ollama_panel, gpu_processes_panel)
+            StackedPanels(summary_panel, ollama_panel, llama_swap_panel, gpu_processes_panel)
         )
         if gpu_detail_panel is not None:
             order.append((PANEL_GPU_DETAIL, gpu_detail_panel))

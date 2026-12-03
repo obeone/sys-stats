@@ -38,6 +38,7 @@ from sys_stats.cli import (
     build_gpu_summary,
     build_gpu_totals,
     build_layout_content,
+    build_llama_swap_panel,
     build_ollama_panel,
     build_process_panel,
     build_process_table,
@@ -221,14 +222,14 @@ def _busy_stats(gpu_count: int) -> dict:
 def _expected_panel_count(data: dict) -> int:
     """Number of panels the assembled dashboard must draw for a payload.
 
-    Ollama, GPU Processes, Top CPU, Top Memory and the summary are always
-    there; the GPU Detail panel only exists once there is more than one card
+    Ollama, llama-swap, GPU Processes, Top CPU, Top Memory and the summary are
+    always there; the GPU Detail panel only exists once there is more than one card
     to detail. A render holding fewer boxes than this has lost a panel
     outright, which is what vertical clipping does before it ever gets around
     to cutting a border in half.
     """
     gpus = data.get("gpu") or []
-    return 6 if data.get("has_gpu") and len(gpus) > 1 else 5
+    return 7 if data.get("has_gpu") and len(gpus) > 1 else 6
 
 
 def _render(renderable, width: int = 200, height: int = 50) -> str:
@@ -939,6 +940,63 @@ class TestOptionalPanels:
 
         assert _table(build_ollama_panel(data)).row_count == 2
 
+    def test_llama_swap_panel_degrades_gracefully(self):
+        """An absent or empty llama-swap section renders the empty line."""
+        for data in ({}, {"llama_swap_processes": {"running": []}}):
+            panel = build_llama_swap_panel(data)
+
+            assert panel.empty_message == "No llama-swap models."
+            assert "No llama-swap models." in _render(panel)
+
+    def test_llama_swap_panel_lists_running_models_with_their_state(self):
+        """Each running model becomes a row showing its state."""
+        data = {"llama_swap_processes": {"running": [
+            {"model": "qwen", "state": "ready", "ttl": 0},
+            {"model": "llama", "state": "starting", "ttl": 60},
+        ]}}
+
+        table = _table(build_llama_swap_panel(data))
+
+        assert table.row_count == 2
+        rendered = _render(table)
+        assert "ready" in rendered and "starting" in rendered
+
+    def test_llama_swap_display_name_wins_over_the_model_id(self):
+        """``name`` is shown when set, the config ID when it is empty."""
+        data = {"llama_swap_processes": {"running": [
+            {"model": "cfg-id-a", "name": "Pretty", "state": "ready"},
+            {"model": "cfg-id-b", "name": "", "state": "ready"},
+        ]}}
+
+        rendered = _render(_table(build_llama_swap_panel(data)))
+
+        assert "Pretty" in rendered
+        assert "cfg-id-a" not in rendered
+        assert "cfg-id-b" in rendered
+
+    def test_llama_swap_ttl_zero_is_a_dash_and_positive_is_a_duration(self):
+        """0 means never unloaded; a positive ttl shows its duration."""
+        zero = {"llama_swap_processes": {"running": [{"model": "m", "state": "ready", "ttl": 0}]}}
+        timed = {"llama_swap_processes": {"running": [{"model": "m", "state": "ready", "ttl": 300}]}}
+
+        assert "0:05:00" not in _render(_table(build_llama_swap_panel(zero)))
+        assert "-" in _render(_table(build_llama_swap_panel(zero)))
+        assert "0:05:00" in _render(_table(build_llama_swap_panel(timed)))
+
+    @pytest.mark.parametrize("data", [
+        {"llama_swap_processes": None},
+        {"llama_swap_processes": "oops"},
+        {"llama_swap_processes": {"running": "oops"}},
+        {"llama_swap_processes": {"running": None}},
+        {"llama_swap_processes": {"running": [None, 3, {}]}},
+        {"llama_swap_processes": {"running": [
+            {"model": None, "state": None, "ttl": None, "name": None},
+        ]}},
+    ])
+    def test_llama_swap_panel_survives_malformed_payloads(self, data):
+        """Whatever the server sends, rendering must not raise."""
+        _render(build_llama_swap_panel(data))
+
     def test_ollama_panel_survives_a_zero_sized_model(self):
         """A model reporting ``size`` 0 must not raise ZeroDivisionError."""
         data = {"ollama_processes": {"models": [{"name": "ghost", "size": 0, "size_vram": 0}]}}
@@ -1310,7 +1368,7 @@ class TestBuildLayoutContent:
         build_layout_content(layout, _stats(1), 5)
 
         assert _titles(layout["narrow_left"]) == [
-            "[1] Summary", "Ollama Statistics", "GPU Processes"
+            "[1] Summary", "Ollama Statistics", "llama-swap Statistics", "GPU Processes"
         ]
         assert _titles(layout["narrow_right"]) == ["Top CPU", "Top Memory"]
         assert "Refresh rate" in str(layout["narrow_left"].renderable.panels[0].subtitle)
@@ -1322,7 +1380,7 @@ class TestBuildLayoutContent:
         build_layout_content(layout, _stats(2), 5)
 
         assert _titles(layout["narrow_left"]) == [
-            "[1] Summary", "Ollama Statistics", "GPU Processes"
+            "[1] Summary", "Ollama Statistics", "llama-swap Statistics", "GPU Processes"
         ]
         assert "Refresh rate" in str(layout["narrow_left"].renderable.panels[0].subtitle)
         assert _titles(layout["narrow_right"])[-1] == "GPU Detail"
@@ -1363,7 +1421,7 @@ class TestBuildLayoutContent:
         build_layout_content(layout, _stats(0), 5)
 
         assert _titles(layout["narrow_left"]) == [
-            "[1] Summary", "Ollama Statistics", "GPU Processes"
+            "[1] Summary", "Ollama Statistics", "llama-swap Statistics", "GPU Processes"
         ]
         assert _titles(layout["narrow_right"]) == ["Top CPU", "Top Memory"]
 
@@ -1747,7 +1805,9 @@ class TestPanelFocus:
         layout = create_layout()
         build_layout_content(layout, _stats(3), 5)
         order = list(cli.panel_keys)
-        assert len(order) == 6
+        assert len(order) == 7
+        # llama-swap sits directly after Ollama in the Tab order.
+        assert order.index(cli.PANEL_LLAMA_SWAP) == order.index(cli.PANEL_OLLAMA) + 1
 
         for expected in order[1:]:
             _press(monkeypatch, [cli.readchar_key.TAB])
@@ -1772,10 +1832,34 @@ class TestPanelFocus:
         assert cli.panel_keys == [
             cli.PANEL_SUMMARY,
             cli.PANEL_OLLAMA,
+            cli.PANEL_LLAMA_SWAP,
             cli.PANEL_GPU_PROCESSES,
             cli.PANEL_TOP_CPU,
             cli.PANEL_TOP_MEMORY,
         ]
+
+    def test_the_llama_swap_panel_keeps_its_place_when_unconfigured(self, scroll_state):
+        """No llama-swap key at all (older server) still leaves the panel in the order."""
+        data = _stats(1)
+        data.pop("llama_swap_processes", None)
+        layout = create_layout()
+
+        build_layout_content(layout, data, 5)
+
+        assert cli.panel_keys.index(cli.PANEL_LLAMA_SWAP) == (
+            cli.panel_keys.index(cli.PANEL_OLLAMA) + 1
+        )
+
+    @pytest.mark.parametrize("mode", [cli.LAYOUT_MODE_NARROW, cli.LAYOUT_MODE_WIDE])
+    def test_the_llama_swap_panel_follows_ollama_in_both_modes(self, scroll_state, mode):
+        """Same slot, directly after Ollama, in the wide and the narrow order."""
+        layout = create_layout(mode, multi_gpu=True)
+
+        build_layout_content(layout, _stats(3), 5, mode)
+
+        assert cli.panel_keys.index(cli.PANEL_LLAMA_SWAP) == (
+            cli.panel_keys.index(cli.PANEL_OLLAMA) + 1
+        )
 
     def test_a_focus_left_on_a_vanished_panel_falls_back(self, scroll_state):
         """A card removed between two fetches takes its panel with it."""
@@ -1896,7 +1980,7 @@ class TestPanelNumbering:
 
         for box in _panel_boxes(text):
             border = _first_box_line(text, box)
-            number = re.search(r"\[(\d)\] ([\w ]+?) ", border)
+            number = re.search(r"\[(\d)\] ([\w -]+?) ", border)
             assert number, border
 
             _press(monkeypatch, [number.group(1)])
@@ -2063,9 +2147,9 @@ class TestPanelZoom:
         _press(monkeypatch, ["1"])
         assert "[1] Summary" in self._zoom()
 
-        _press(monkeypatch, ["3"])
+        _press(monkeypatch, ["4"])
         text = self._zoom()
-        assert "[3] GPU Processes" in text
+        assert "[4] GPU Processes" in text
         assert "Summary" not in text
 
     def test_a_zoomed_panel_keeps_showing_the_latest_payload(self, scroll_state):
