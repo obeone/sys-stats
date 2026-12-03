@@ -731,4 +731,5 @@ def test_stats_route_is_untouched_by_panel_extras(client):
         "top_memory",
         "top_gpu_processes",
         "ollama_processes",
+        "llama_swap_processes",
     }

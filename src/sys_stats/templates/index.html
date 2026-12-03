@@ -371,6 +371,25 @@
         </table>
       </div>
     </div>
+
+    <!-- llama-swap Section -->
+    <div class="stat-section" id="llama-swap-stats-section" style="display:none;">
+      <h2 onclick="toggleFold('llama-swap-stats-body')">
+        llama-swap
+      </h2>
+      <div class="foldable-body" id="llama-swap-stats-body">
+        <table id="llama-swap-processes">
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>State</th>
+              <th>TTL</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
   </div>
 
   <script>
@@ -479,6 +498,8 @@
         } else {
           document.getElementById('ollama-stats-section').style.display = 'block';
         }
+        document.getElementById('llama-swap-stats-section').style.display =
+          getLlamaSwapRunning(data).length === 0 ? 'none' : 'block';
 
         // Update Current Time
         document.getElementById('current-time').innerText = `Current Time: ${data.current_time}`;
@@ -580,6 +601,18 @@
           </tr>
         `).join('');
 
+        // Update llama-swap processes. Every value goes through escapeHTML
+        // (it coerces nothing, so stringify first): they come from a remote
+        // service's JSON. Display name wins over the config ID when set.
+        const llamaSwapBody = document.querySelector('#llama-swap-processes tbody');
+        llamaSwapBody.innerHTML = getLlamaSwapRunning(data).map(proc => `
+          <tr>
+            <td>${escapeHTML(String(proc.name || proc.model || ''))}</td>
+            <td>${escapeHTML(String(proc.state || ''))}</td>
+            <td>${escapeHTML(formatLlamaSwapTtl(proc.ttl))}</td>
+          </tr>
+        `).join('');
+
       } catch (error) {
         loadingSpinner.style.display = 'none';
         errorMessageEl.style.display = 'block';
@@ -665,6 +698,35 @@
       if (length % (1024 * 1024) === 0) return (length / (1024 * 1024)) + 'M';
       if (length % 1024 === 0) return (length / 1024) + 'K';
       return String(length);
+    }
+
+    /**
+     * Extract the running-model list from a /stats payload, tolerating a
+     * missing key (older server), null, or a malformed `running` value.
+     *
+     * @param {Object} data Parsed /stats payload.
+     * @returns {Array<Object>} The running models, or [] when unusable.
+     */
+    function getLlamaSwapRunning(data) {
+      const section = data && data.llama_swap_processes;
+      return section && Array.isArray(section.running) ? section.running : [];
+    }
+
+    /**
+     * Format a llama-swap unload TTL for display.
+     *
+     * @param {number|string|null|undefined} ttl Seconds before llama-swap
+     *   unloads the model; 0 means it is never unloaded.
+     * @returns {string} "-" for 0 or unknown, else "45s", "5m" or "1h 30m".
+     */
+    function formatLlamaSwapTtl(ttl) {
+      const seconds = Number(ttl);
+      if (!Number.isFinite(seconds) || seconds <= 0) return '-';
+      if (seconds < 60) return `${Math.floor(seconds)}s`;
+      const minutes = Math.floor(seconds / 60);
+      if (minutes < 60) return `${minutes}m`;
+      const rest = minutes % 60;
+      return rest ? `${Math.floor(minutes / 60)}h ${rest}m` : `${Math.floor(minutes / 60)}h`;
     }
 
 

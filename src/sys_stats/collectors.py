@@ -22,6 +22,7 @@ import psutil
 import requests
 
 OLLAMA_API_URL = os.getenv("OLLAMA_API_URL")
+LLAMA_SWAP_API_URL = os.getenv("LLAMA_SWAP_API_URL")
 
 logger = logging.getLogger(__name__)
 coloredlogs.install(level='INFO', logger=logger, fmt='%(asctime)s - %(levelname)s - %(message)s')
@@ -350,6 +351,36 @@ def get_ollama_process():
         print(f"Error fetching Ollama data: {e}")
 
     return ollama_data
+
+def get_llama_swap_running() -> dict[str, Any]:
+    """
+    Retrieve the models llama-swap currently keeps running.
+
+    Queries ``<LLAMA_SWAP_API_URL>/running`` (llama-swap's own endpoint).
+
+    Returns
+    -------
+    dict
+        llama-swap's JSON answer verbatim (``{"running": [...]}``). Falls back
+        to ``{"running": []}`` when ``LLAMA_SWAP_API_URL`` is unset (no HTTP
+        call is made) or when the request or JSON decoding fails; this
+        function never raises.
+    """
+    empty: dict[str, Any] = {"running": []}
+
+    if LLAMA_SWAP_API_URL is None:
+        return empty
+
+    try:
+        response = requests.get(urljoin(LLAMA_SWAP_API_URL, "/running"), timeout=5)
+        response.raise_for_status()
+        return response.json()
+    except (requests.RequestException, ValueError) as e:
+        # A non-JSON answer raises ValueError (or requests' JSONDecodeError,
+        # depending on the version): catch both so it degrades exactly like an
+        # unreachable server instead of breaking the whole /stats sample.
+        logger.warning("Error fetching llama-swap data: %s", e)
+        return empty
 
 # --- DCGM (NVIDIA Data Center GPU Manager) exporter scraping ---------------
 #
@@ -1310,6 +1341,7 @@ def collect_stats(limit: int = 5) -> dict:
         gpu_summary_name = "N/A"
 
     ollama_processes = get_ollama_process()
+    llama_swap_processes = get_llama_swap_running()
 
     summary = {
         "cpu": {
@@ -1344,5 +1376,6 @@ def collect_stats(limit: int = 5) -> dict:
         "top_cpu": top_cpu,
         "top_memory": top_memory,
         "top_gpu_processes": top_gpu_processes,
-        "ollama_processes": ollama_processes
+        "ollama_processes": ollama_processes,
+        "llama_swap_processes": llama_swap_processes
     }
