@@ -643,6 +643,11 @@ _PROCS_ALLOWED_FIELDS: dict[str, tuple[str, ...]] = {
 #: not ours; both spellings the wall panel falls back between are kept.
 _PROCS_ALLOWED_OLLAMA_FIELDS = ("name", "model", "size_vram", "size")
 
+#: Fields kept from each ``llama_swap_processes["running"]`` entry. llama-swap's
+#: ``/running`` answer also carries ``cmd`` (the full server command line, which
+#: may hold secrets), ``proxy`` and ``description``: those must never leave.
+_PROCS_ALLOWED_LLAMA_SWAP_FIELDS = ("model", "name", "state", "ttl")
+
 #: Rankings that get a derived ``args`` field on top of their allowlisted
 #: fields. Deliberately just these two: ``top_gpu_processes`` and Ollama's
 #: model list are left exactly as documented, unexpanded.
@@ -756,6 +761,19 @@ def _build_procs_payload(stats: dict[str, Any], limit: int) -> dict[str, Any]:
         "models": [
             _pick_fields(model, _PROCS_ALLOWED_OLLAMA_FIELDS)
             for model in (models if isinstance(models, list) else [])
+        ]
+    }
+
+    # Same defensive handling for llama-swap: external answer, so the value,
+    # its "running" list and each entry may all be malformed. Non-dict entries
+    # are dropped rather than emitted as empty objects.
+    llama_swap = sliced.get("llama_swap_processes")
+    running = llama_swap.get("running") if isinstance(llama_swap, dict) else None
+    payload["llama_swap_processes"] = {
+        "running": [
+            _pick_fields(entry, _PROCS_ALLOWED_LLAMA_SWAP_FIELDS)
+            for entry in (running if isinstance(running, list) else [])
+            if isinstance(entry, dict)
         ]
     }
     return payload

@@ -149,6 +149,30 @@ def _fake_ollama() -> dict:
     }
 
 
+def _fake_llama_swap() -> dict:
+    """Return a llama-swap ``/running`` answer with fields beyond the allowlist.
+
+    Returns
+    -------
+    dict
+        One running model carrying ``cmd`` (with a secret), ``proxy`` and
+        ``description`` on top of the allowlisted model/name/state/ttl.
+    """
+    return {
+        "running": [
+            {
+                "model": "qwen3",
+                "name": "Qwen 3",
+                "state": "ready",
+                "ttl": 300,
+                "cmd": f"llama-server --api-key {_SECRET}",
+                "proxy": "http://127.0.0.1:5800",
+                "description": "local model",
+            }
+        ]
+    }
+
+
 @pytest.fixture
 def client(monkeypatch):
     """A Flask test client with every collector stubbed and one sample cached."""
@@ -160,6 +184,7 @@ def client(monkeypatch):
     monkeypatch.setattr(collectors, "get_gpu_processes", _fake_gpu_processes)
     monkeypatch.setattr(collectors, "get_gpu_fan_and_power", lambda: {})
     monkeypatch.setattr(collectors, "get_ollama_process", _fake_ollama)
+    monkeypatch.setattr(collectors, "get_llama_swap_running", _fake_llama_swap)
     monkeypatch.setattr(collectors.GPUtil, "getGPUs", lambda: [_FakeGPU(0)])
 
     monkeypatch.setattr(collectors, "get_temperatures", lambda: [])
@@ -212,7 +237,13 @@ def test_procs_returns_exactly_the_allowlisted_shape(client):
 
     assert response.status_code == 200
     payload = response.get_json()
-    assert set(payload) == {"top_cpu", "top_memory", "top_gpu_processes", "ollama_processes"}
+    assert set(payload) == {
+        "top_cpu",
+        "top_memory",
+        "top_gpu_processes",
+        "ollama_processes",
+        "llama_swap_processes",
+    }
     # _fake_top_cpu/_fake_top_memory carry a joined "cmdline" but no "argv",
     # exactly like a real entry whose cmdline collection failed: args is "".
     assert payload["top_cpu"][0] == {"pid": 100, "name": "cpu0", "cpu_percent": 90.0, "args": ""}
@@ -328,6 +359,59 @@ def test_procs_tolerates_a_malformed_ollama_answer(client, monkeypatch):
     payload = client.get("/panel/procs").get_json()
 
     assert payload["ollama_processes"] == {"models": []}
+
+
+def test_procs_llama_swap_keeps_only_allowlisted_fields(client):
+    """Only model/name/state/ttl survive; cmd, proxy and description never appear."""
+    response = client.get("/panel/procs")
+
+    assert response.get_json()["llama_swap_processes"] == {
+        "running": [{"model": "qwen3", "name": "Qwen 3", "state": "ready", "ttl": 300}]
+    }
+    assert {"cmd", "proxy", "description"}.isdisjoint(_all_keys(response.get_json()))
+    assert _SECRET not in response.get_data(as_text=True)
+
+
+def test_procs_tolerates_a_malformed_llama_swap_answer(client, monkeypatch):
+    """Non-dict value, non-list ``running`` and non-dict entries never cause a 500."""
+    for bad in (["unexpected"], {"running": "nope"}, {"running": None}):
+        monkeypatch.setattr(collectors, "get_llama_swap_running", lambda bad=bad: bad)
+        sampler._sample_once(limit=sampler._get_top_processes_cap())
+
+        response = client.get("/panel/procs")
+
+        assert response.status_code == 200
+        assert response.get_json()["llama_swap_processes"] == {"running": []}
+
+    monkeypatch.setattr(
+        collectors,
+        "get_llama_swap_running",
+        lambda: {"running": ["junk", 3, None, {"model": "ok", "cmd": "x"}]},
+    )
+    sampler._sample_once(limit=sampler._get_top_processes_cap())
+
+    response = client.get("/panel/procs")
+
+    assert response.status_code == 200
+    assert response.get_json()["llama_swap_processes"] == {"running": [{"model": "ok"}]}
+
+
+def test_procs_tolerates_a_snapshot_without_the_llama_swap_key(client, monkeypatch):
+    """A snapshot lacking ``llama_swap_processes`` still answers 200 with an empty list."""
+    real = collectors.collect_stats
+
+    def _without_key(*args, **kwargs):
+        stats = real(*args, **kwargs)
+        stats.pop("llama_swap_processes", None)
+        return stats
+
+    monkeypatch.setattr(collectors, "collect_stats", _without_key)
+    sampler._sample_once(limit=sampler._get_top_processes_cap())
+
+    response = client.get("/panel/procs")
+
+    assert response.status_code == 200
+    assert response.get_json()["llama_swap_processes"] == {"running": []}
 
 
 def test_procs_returns_503_before_any_snapshot(monkeypatch):

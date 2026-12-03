@@ -407,6 +407,69 @@ class TestGetOllamaProcess:
         assert collectors.get_ollama_process() == {"models": []}
 
 
+class TestGetLlamaSwapRunning:
+    def test_returns_nothing_running_when_url_is_unset(self, monkeypatch):
+        """Without ``LLAMA_SWAP_API_URL`` the panel stays empty and no request is made."""
+        monkeypatch.setattr(collectors, "LLAMA_SWAP_API_URL", None)
+
+        def _explode(*args, **kwargs):
+            raise AssertionError("no HTTP call expected when LLAMA_SWAP_API_URL is unset")
+
+        monkeypatch.setattr(collectors.requests, "get", _explode)
+
+        assert collectors.get_llama_swap_running() == {"running": []}
+
+    def test_queries_the_running_endpoint_and_returns_the_payload(self, monkeypatch):
+        """The collector hits ``/running`` with a timeout and passes the JSON through."""
+        monkeypatch.setattr(collectors, "LLAMA_SWAP_API_URL", "http://swap.example:8080")
+        payload = {"running": [{"model": "qwen", "state": "ready", "cmd": "x", "ttl": 0}]}
+        called = {}
+
+        class _FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return payload
+
+        def _get(url, timeout=None):
+            called["url"] = url
+            called["timeout"] = timeout
+            return _FakeResponse()
+
+        monkeypatch.setattr(collectors.requests, "get", _get)
+
+        assert collectors.get_llama_swap_running() == payload
+        assert called["url"] == "http://swap.example:8080/running"
+        assert called["timeout"] == 5
+
+    def test_degrades_to_nothing_running_when_llama_swap_is_unreachable(self, monkeypatch):
+        """A dead llama-swap must not break the whole ``/stats`` response."""
+        monkeypatch.setattr(collectors, "LLAMA_SWAP_API_URL", "http://swap.example:8080")
+
+        def _get(*args, **kwargs):
+            raise requests.RequestException("connection refused")
+
+        monkeypatch.setattr(collectors.requests, "get", _get)
+
+        assert collectors.get_llama_swap_running() == {"running": []}
+
+    def test_degrades_to_nothing_running_on_a_non_json_answer(self, monkeypatch):
+        """An HTML error page or empty body must degrade, not raise."""
+        monkeypatch.setattr(collectors, "LLAMA_SWAP_API_URL", "http://swap.example:8080")
+
+        class _FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                raise ValueError("Expecting value")
+
+        monkeypatch.setattr(collectors.requests, "get", lambda *a, **k: _FakeResponse())
+
+        assert collectors.get_llama_swap_running() == {"running": []}
+
+
 class _FakeDcgmResponse:
     """Stand-in for a streamed ``requests.Response``, as ``_fetch_dcgm_text`` expects.
 
