@@ -69,6 +69,20 @@ controllers:
           OLLAMA_API_URL: http://ollama.ollama.svc.cluster.local:11434
 ```
 
+### llama-swap panel
+
+Same shape, with the base URL of a llama-swap instance (the server calls
+`GET <base>/running`). Unset, the panel stays empty rather than erroring:
+
+```yaml
+controllers:
+  main:
+    containers:
+      main:
+        env:
+          LLAMA_SWAP_API_URL: http://llama-swap.llama-swap.svc.cluster.local:8080
+```
+
 ### Exposing it
 
 ```yaml

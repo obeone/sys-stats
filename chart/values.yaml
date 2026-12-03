@@ -47,6 +47,10 @@ controllers:
           # unset, the server answers with an empty model list rather than an
           # error, and the panel simply stays empty.
           # OLLAMA_API_URL: http://ollama.ollama.svc.cluster.local:11434
+          # Same for a llama-swap instance: its base URL fills the llama-swap
+          # panel (the server calls GET <base>/running). Left unset, the panel
+          # simply stays empty.
+          # LLAMA_SWAP_API_URL: http://llama-swap.llama-swap.svc.cluster.local:8080
 
           # Seconds the background sampler waits between samples. Defaults
           # to 2.0; raising it lowers CPU/nvidia-smi overhead at the cost of

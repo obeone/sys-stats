@@ -6,13 +6,13 @@
 ![License](https://img.shields.io/badge/License-MIT-green)
 [![CI](https://github.com/obeone/sys-stats/actions/workflows/build-and-publish.yaml/badge.svg)](https://github.com/obeone/sys-stats/actions/workflows/build-and-publish.yaml)
 
-Real-time system, GPU and Ollama monitoring for a single machine, with a web
+Real-time system, GPU, Ollama and llama-swap monitoring for a single machine, with a web
 dashboard, a terminal dashboard, and a compact JSON endpoint for an embedded
 wall display.
 
 One process collects everything (CPU, RAM, swap, load, per-core usage,
 temperatures, fans, NVIDIA GPUs, per-process CPU/RAM/VRAM, loaded Ollama
-models) in a background sampler and serves it over HTTP. Every dashboard is a
+and llama-swap models) in a background sampler and serves it over HTTP. Every dashboard is a
 client of that API, not a second collector, so you can watch a remote host
 from your laptop, from a browser or from a terminal.
 
@@ -26,6 +26,7 @@ from your laptop, from a browser or from a terminal.
 | 📺 Terminal dashboard | Rich TUI with focus, zoom, scrolling and adjustable refresh |
 | 🎮 GPU monitoring | Load, VRAM, temperature, fan speed, power draw, per-process VRAM |
 | 🤖 Ollama integration | Loaded models with their VRAM footprint and context window |
+| 🔀 llama-swap integration | Running models with their state and TTL |
 | 🌡️ Sensors | hwmon temperatures and fans, plus IPMI sensors on chassis with a BMC |
 | 📟 Embedded panel | `/panel`, a frozen-schema payload sized for an ESP32-S3 wall display |
 | 🐳 Deployment | Multi-arch image, Compose overlays, and a Helm chart for Kubernetes |
@@ -163,7 +164,7 @@ The dashboard reports on the node the pod lands on, so the chart defaults to
 itself runs unprivileged, with `capabilities.drop: [ALL]`.
 
 Pin the pod to the machine you actually want to watch, claim a GPU if you want
-the NVIDIA panels, and point `OLLAMA_API_URL` somewhere for the Ollama one.
+the NVIDIA panels, and point `OLLAMA_API_URL` (or `LLAMA_SWAP_API_URL`) somewhere for the Ollama (or llama-swap) one.
 [`chart/values.yaml`](chart/values.yaml) documents all three, along with the
 commented block for IPMI, which does need a privileged pod on Kubernetes since
 there is no per-device request for a BMC.
@@ -189,6 +190,7 @@ Everything is an environment variable. Nothing is required.
 | `HOST` / `PORT` | `0.0.0.0:5000` | Bind address |
 | `FLASK_DEBUG` | `false` | `true` enables Flask debug mode |
 | `OLLAMA_API_URL` | unset | Enables the Ollama panel; unset means an empty model list, never an error |
+| `LLAMA_SWAP_API_URL` | unset | Base URL of a llama-swap instance, enables the llama-swap panel; unset means an empty model list, never an error |
 | `SYS_STATS_INSTANCE_LABEL` | unset | Free-text label in the web UI title and body |
 | `SYS_STATS_PANEL_ONLY` | unset | `1`/`true`/`yes` registers only `/panel` and `/panel/procs` |
 
@@ -288,26 +290,27 @@ is holding VRAM on.
 | Route | Returns |
 | --- | --- |
 | `GET /` | The web dashboard |
-| `GET /stats` | Full JSON payload: CPU, RAM, GPUs, top processes, Ollama models |
+| `GET /stats` | Full JSON payload: CPU, RAM, GPUs, top processes, Ollama and llama-swap models |
 | `GET /panel` | Compact frozen-schema payload for an embedded display |
-| `GET /panel/procs` | Process lists and Ollama models, names, figures and truncated args |
+| `GET /panel/procs` | Process lists and Ollama and llama-swap models, names, figures and truncated args |
 | `GET /favicon.png` | Icon |
 
 `/stats` takes an optional `?limit=` for the per-process rankings, capped by
 `SYS_STATS_TOP_PROCESSES_MAX`.
 
-`/panel` carries no process lists and no Ollama data, just CPU, RAM, swap, GPU
+`/panel` carries no process lists and no Ollama or llama-swap data, just CPU, RAM, swap, GPU
 and sensor numbers, plus an `age` in seconds telling the display how stale the
 sample is. It shares the same sampling pass as `/stats`, so enabling it costs
 no extra `nvidia-smi` call. Its schema is frozen on purpose: a wall display
 flashed once should not need reflashing when the dashboard gains a field.
 
 `/panel/procs` is where the display gets its process lists instead. It returns
-`top_cpu`, `top_memory`, `top_gpu_processes` and `ollama_processes` with the
+`top_cpu`, `top_memory`, `top_gpu_processes`, `ollama_processes` and `llama_swap_processes` with the
 same nesting and the same `?limit=` handling as `/stats`, but each entry is
 rebuilt from an allowlist: `pid`, `name` and the one figure the ranking is
 about (`cpu_percent`, `memory_usage`, or `memory_used` plus `gpu_index`), and
-`name`, `model`, `size_vram` and `size` for Ollama models. `top_cpu` and
+`name`, `model`, `size_vram` and `size` for Ollama models, and `model`, `name`, `state` and `ttl`
+for llama-swap models (its `cmd`, `proxy` and `description` never leave). `top_cpu` and
 `top_memory` entries also carry `args`: the process's arguments (`argv[1:]`,
 `argv[0]` itself dropped) joined by spaces and truncated server side to at
 most 60 characters, `""` when there are none or the command line was
@@ -375,12 +378,14 @@ flowchart TB
     end
 
     OL["Ollama /api/ps"]
+    LS["llama-swap /running"]
     DC["dcgm-exporter /metrics"]
 
     PS --> SA
     NV --> SA
     IP --> SA
     OL --> SA
+    LS --> SA
     DC --> SA
     SA --> CA
     CA --> FL
@@ -391,7 +396,7 @@ flowchart TB
 ```
 
 Every collector degrades to empty data rather than raising, so a missing GPU,
-a dead Ollama or a host with no BMC costs you a blank panel, never a 500.
+a dead Ollama or llama-swap or a host with no BMC costs you a blank panel, never a 500.
 
 ---
 
