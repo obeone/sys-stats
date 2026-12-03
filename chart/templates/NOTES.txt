@@ -26,3 +26,7 @@ If a panel comes up empty:
   * The Ollama panel stays empty until OLLAMA_API_URL points somewhere:
 
       --set controllers.main.containers.main.env.OLLAMA_API_URL=http://ollama:11434
+
+  * The llama-swap panel stays empty until LLAMA_SWAP_API_URL points somewhere:
+
+      --set controllers.main.containers.main.env.LLAMA_SWAP_API_URL=http://llama-swap:8080

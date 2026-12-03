@@ -21,7 +21,7 @@ Everything hinges on one contract: the JSON payload returned by `GET /stats`.
 
 - **Collector side** ([collectors.py](src/sys_stats/collectors.py)) is the only place that
   touches the machine; `server.py` is a thin Flask layer with no direct calls into
-  `psutil`, `GPUtil` or `nvidia-smi`. It gathers metrics from three unrelated sources
+  `psutil`, `GPUtil` or `nvidia-smi`. It gathers metrics from four unrelated sources
   and merges them into one response:
   - `psutil` for CPU / RAM / top processes,
   - `GPUtil` for GPU enumeration, plus **direct `nvidia-smi` subprocess calls**
@@ -31,14 +31,21 @@ Everything hinges on one contract: the JSON payload returned by `GET /stats`.
     is missing or fails.
   - Ollama's `/api/ps`, only when `OLLAMA_API_URL` is set (otherwise it returns an
     empty `{"models": []}` — never an error).
+  - llama-swap's `/running`, only when `LLAMA_SWAP_API_URL` is set (otherwise it returns an
+    empty `{"running": []}`, never an error). It lands in `/stats` as the additive
+    `llama_swap_processes` key, passed through verbatim. Independent of Ollama: either,
+    both or neither can be configured.
 - **Two independent consumers** of that payload: the inline JS in
   [templates/index.html](src/sys_stats/templates/index.html) (no build step, no bundler,
   no external JS deps) and the Rich CLI. **Changing a key in the `/stats` response
   means updating both**, plus the CLI's `build_*_panel` functions.
 - **`/panel/procs` is the command-line-free view of the process lists.** It serves
-  `top_cpu`, `top_memory`, `top_gpu_processes` and `ollama_processes` with the
+  `top_cpu`, `top_memory`, `top_gpu_processes`, `ollama_processes` and
+  `llama_swap_processes` with the
   same nesting and `?limit=` handling as `/stats`, rebuilt from the explicit
-  allowlists `_PROCS_ALLOWED_FIELDS` / `_PROCS_ALLOWED_OLLAMA_FIELDS` in
+  allowlists `_PROCS_ALLOWED_FIELDS` / `_PROCS_ALLOWED_OLLAMA_FIELDS` /
+  `_PROCS_ALLOWED_LLAMA_SWAP_FIELDS` (`model`, `name`, `state`, `ttl`: never `cmd`,
+  `proxy` or `description`) in
   [server.py](src/sys_stats/server.py), and is registered even under
   `SYS_STATS_PANEL_ONLY`. Keep it an allowlist: a field a collector gains must
   stay out of it until someone decides it is safe for an untrusted network.
@@ -105,6 +112,7 @@ unprivileged hosts.
 | Variable                      | Consumed by | Effect                                          |
 | ----------------------------- | ----------- | ------------------------------------------------ |
 | `OLLAMA_API_URL`              | server      | Enables the Ollama panel; unset ⇒ panel empty   |
+| `LLAMA_SWAP_API_URL`          | server      | Base URL of a llama-swap instance, enables the llama-swap panel (`GET <base>/running`); unset ⇒ panel empty |
 | `HOST` / `PORT`               | server      | Bind address, default `0.0.0.0:5000`            |
 | `FLASK_DEBUG`                 | server      | `true` enables Flask debug mode                 |
 | `SYS_STATS_AUTOSTART`         | server      | Set to `0`/`false`/`no` to skip the module-scope sampler autostart, default on |

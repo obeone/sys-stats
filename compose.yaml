@@ -12,6 +12,9 @@ services:
       # here would be this container, not the machine running Ollama. The
       # host-gateway alias below is what actually reaches it.
       OLLAMA_API_URL: "http://host.docker.internal:11434"
+      # Same reasoning for a llama-swap instance on the host (its default port
+      # is 8080). Opt-in: leave it commented out and the panel stays empty.
+      # LLAMA_SWAP_API_URL: "http://host.docker.internal:8080"
 
     # Docker Desktop resolves host.docker.internal on its own; on plain Linux
     # Docker it only exists if it is mapped, which is what this does.
